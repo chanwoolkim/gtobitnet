@@ -1,412 +1,365 @@
 #include <Rcpp.h>
 #include <algorithm>
+#include <cmath>
 using namespace Rcpp;
 
-double normalCDF(double x){
-    return (std::erfc(-x/std::sqrt(2))/2);
+// Observation status: 0 = uncensored, 1 = left censored at 0, 2 = right censored at 'right'
+// (the response is shifted so that the left bound is 0)
+
+static inline double normalCDF(double x){
+    return (std::erfc(-x/std::sqrt(2.0))/2);
 }
 
-double normalPDF(double x){
+static inline double normalPDF(double x){
 	static const double inv_sqrt_2pi = 0.3989422804014327;
 	return(inv_sqrt_2pi * std::exp(-0.5 * x * x));
 }
 
-double g(double x){
-    double gout;
+// Inverse Mills ratio phi(x)/Phi(x)
+static inline double g(double x){
 	if(x < -37){
-		gout = -x;
-	}else{
-		gout = normalPDF(x)/normalCDF(x);
+		return -x;
 	}
-    return(gout);
+	return normalPDF(x)/normalCDF(x);
 }
 
-//[[Rcpp::export]]
-NumericVector LprimeC(NumericVector xj, NumericVector y, LogicalVector d, NumericVector r, double gamma){
-	int n = y.size();
-	NumericVector out(n);
-	for(int i = 0; i < n; i++){
-		if(d[i]){
-			out[i] = -(gamma*y[i] - r[i])*xj[i];
-		}else{
-			out[i] = g(-r[i])*xj[i];
-		}
-	}
-	return out;
+// Derivative of g: g'(x) = -g(x)(x + g(x)), which lies in (-1, 0)
+static inline double gprime(double x){
+	double gx = g(x);
+	return -gx*(x + gx);
 }
 
-//[[Rcpp::export]]
-NumericVector logL1(NumericVector y, LogicalVector d, NumericVector r, double gamma){
-	int n = y.size();
-	NumericVector out(n);
-	for(int i = 0; i < n; i++){
-		if(d[i]){
-			out[i] = std::log(gamma) -(gamma*y[i] - r[i])*(gamma*y[i] - r[i])/2;
-		}else{
-			out[i] = std::log(normalCDF(-r[i])) ;
-		}
+// Derivative of the negative log likelihood of one observation with respect to its linear index r
+static inline double dloss(int status, double y, double r, double gamma, double right){
+	if(status == 0){
+		return -(gamma*y - r);
+	}else if(status == 1){
+		return g(-r);
 	}
-	return out;
+	return -g(r - gamma*right);
 }
 
-// Two-sided version: status 0 = uncensored, 1 = left censored at 0, 2 = right censored at 'right'
 //[[Rcpp::export]]
 NumericVector LprimeC2(NumericVector xj, NumericVector y, IntegerVector status, NumericVector r, double gamma, double right){
 	int n = y.size();
 	NumericVector out(n);
 	for(int i = 0; i < n; i++){
-		if(status[i] == 0){
-			// uncensored
-			out[i] = -(gamma*y[i] - r[i])*xj[i];
-		}else if(status[i] == 1){
-			// left censored at 0
-			double z = -r[i];
-			out[i] = g(z)*xj[i];
-		}else if(status[i] == 2){
-			// right censored at 'right'
-			double z = r[i] - gamma*right;
-			out[i] = -g(z)*xj[i];
-		}
+		out[i] = dloss(status[i], y[i], r[i], gamma, right)*xj[i];
 	}
 	return out;
 }
 
-// Two-sided version: status 0 = uncensored, 1 = left censored at 0, 2 = right censored at 'right'
 //[[Rcpp::export]]
 NumericVector logL2(NumericVector y, IntegerVector status, NumericVector r, double gamma, double right){
 	int n = y.size();
 	NumericVector out(n);
 	for(int i = 0; i < n; i++){
 		if(status[i] == 0){
-			// uncensored
 			double t = gamma*y[i] - r[i];
 			out[i] = std::log(gamma) - 0.5*t*t;
 		}else if(status[i] == 1){
-			// left censored
-			double z = -r[i];
-			out[i] = std::log(normalCDF(z));
-		}else if(status[i] == 2){
-			// right censored
-			double z = r[i] - gamma*right;
-			out[i] = std::log(normalCDF(z));
+			out[i] = R::pnorm(-r[i], 0.0, 1.0, 1, 1);
+		}else{
+			out[i] = R::pnorm(r[i] - gamma*right, 0.0, 1.0, 1, 1);
 		}
 	}
 	return out;
 }
 
-double newton_gamma_two_sided(double gamma, NumericVector y, IntegerVector status, NumericVector r, double R, int max_newton = 30, double tol = 1e-10){
-    // Guard against non-positive gamma to prevent division by zero
-    if(gamma <= 0 || !R_finite(gamma)){
-        return 1e-6;  // return small positive default
-    }
-    
-    for(int it = 0; it < max_newton; it++){
-        double grad = 0.0;
-        double hess = 0.0;
+// Maximize a concave function of one positive variable by Newton's method,
+// with bisection whenever a Newton step leaves the bracket on the root of the gradient.
+// gh(t, grad, hess) returns the first and second derivatives at t.
+template <typename F>
+static double newton_max_pos(double t, F gh, int max_iter = 100, double tol = 1e-12){
+	double lo = 0.0;
+	double hi = R_PosInf;
+	for(int it = 0; it < max_iter; it++){
+		double grad = 0.0, hess = 0.0;
+		gh(t, grad, hess);
+		if(!R_finite(grad) || grad == 0.0) break;
+		if(grad > 0){ lo = t; } else { hi = t; }
 
-        double invg = 1.0 / gamma;
-        double invg2 = invg * invg;
-
-        for(int i = 0; i < y.size(); i++){
-            if(status[i] == 0){
-                // uncensored
-                double t = gamma * y[i] - r[i];
-                grad += invg - y[i] * t;                 // 1/gamma - y*(gamma*y - r)
-                hess += -invg2 - y[i] * y[i];            // -1/gamma^2 - y^2
-            } else if(status[i] == 2){
-                // right censored
-                double z = r[i] - gamma * R;
-                double gz = g(z);                        // phi/(Mills ratio)
-                grad += -R * gz;
-                hess += -R * R * gz * (z + gz);          // uses g'(z) = -g(z)(z+g(z))
-            }
-            // status==1 left-censored: no gamma terms
-        }
-
-        // Safety: if hess is ~0, bail
-        if(!R_finite(hess) || std::abs(hess) < 1e-14) break;
-
-        double step = grad / hess;       // hess should be negative typically
-        double gamma_new = gamma - step;
-
-        // enforce positivity with simple backtracking if needed
-        if(gamma_new <= 0 || !R_finite(gamma_new)){
-            gamma_new = 0.5 * gamma;
-        }
-
-        // convergence check (relative) - use actual change in gamma, not raw Newton step
-        double actual_step = gamma - gamma_new;
-        if(std::abs(actual_step) < tol * std::max(1.0, gamma)){
-            gamma = gamma_new;
-            break;
-        }
-
-        gamma = gamma_new;
-    }
-    return gamma;
-}
-
-double soft(double z, double t){
-	double sgn = (z > 0) - (z < 0);
-	double out = std::max(0.0, std::abs(z) - t)*sgn;
-	return out;
-}
-
-bool KKT_check(double deltaj, NumericVector xj, NumericVector y, LogicalVector d, NumericVector r, double gamma, double l1, double l2, double tol = 1e-3){
-	if(deltaj > 0){
-        double check = mean( LprimeC(xj, y, d, r, gamma) ) + l2*deltaj + l1;
-        if( -tol < check && check < tol ) return(true);	
-    } else if (deltaj < 0){
-        double check = mean( LprimeC(xj, y, d, r, gamma) ) + l2*deltaj - l1;
-        if( -tol < check && check < tol ) return(true);		
-    } else if (deltaj == 0){
-        double check = - mean( LprimeC(xj, y, d, r, gamma) ); 
-        if( - l1 - tol  < check && check < l1 + tol ) return(true); 
-    }
-    return(false);
-}
-
-bool KKT_check2(double deltaj, NumericVector xj, NumericVector y, IntegerVector status, NumericVector r, double gamma, double right, double l1, double l2, double tol = 1e-3){
-	if(deltaj > 0){
-        double check = mean( LprimeC2(xj, y, status, r, gamma, right) ) + l2*deltaj + l1;
-        if( -tol < check && check < tol ) return(true);	
-    } else if (deltaj < 0){
-        double check = mean( LprimeC2(xj, y, status, r, gamma, right) ) + l2*deltaj - l1;
-        if( -tol < check && check < tol ) return(true);		
-    } else if (deltaj == 0){
-        double check = - mean( LprimeC2(xj, y, status, r, gamma, right) ); 
-        if( - l1 - tol  < check && check < l1 + tol ) return(true); 
-    }
-    return(false);
-}
-
-NumericVector matProd(NumericMatrix x, NumericVector b){
-	int n = x.nrow();
-	NumericVector out(n);
-	
-	for(int i = 0; i<n; i++){
-		out(i) = sum(x(i,_)*b);
+		double t_new = R_NaN;
+		if(R_finite(hess) && hess < 0) t_new = t - grad/hess;
+		if(!(t_new > lo && t_new < hi)){
+			t_new = R_finite(hi) ? 0.5*(lo + hi) : 2.0*t;
+		}
+		double step = std::abs(t_new - t);
+		t = t_new;
+		if(step < tol*t) break;
 	}
-	
-	return out;
+	return t;
 }
 
-List standardizeC(NumericMatrix x){
+static inline double soft(double z, double t){
+	double sgn = (z > 0) - (z < 0);
+	return std::max(0.0, std::abs(z) - t)*sgn;
+}
+
+static List standardizeC(NumericMatrix x){
 	int p = x.ncol();
 	NumericVector colmeans(p);
 	NumericVector colsds(p);
-	
+
 	for(int j = 0; j < p; j++){
 		colmeans(j) = mean( x(_,j) );
 		x(_,j) = x(_,j) - colmeans(j);
 		colsds(j) = sd( x(_,j) );
 		x(_,j) = x(_,j)/colsds(j);
 	}
-	
+
 	return List::create(
 	Named("colmeans") = colmeans,
 	Named("colsds") = colsds
 	);
 }
 
+// Penalized two-sided Tobit for one value of lambda1, in Olsen's parameterization
+// (delta = beta/sigma, gamma = 1/sigma). cin is the left bound (finite) and uin the
+// right bound (Inf for no right censoring).
 //[[Rcpp::export]]
 List gtobitnet_innerC(NumericMatrix xin, NumericVector yin, NumericVector cin, NumericVector uin, double lambda1, double lambda2, NumericVector pf1, NumericVector pf2, NumericVector delta_init, double delta_0_init = 0, double gamma_init = 1, double eps = 1e-7, bool standardize = true, double maxit = 1e6){
 	NumericMatrix x = clone(xin);
-	NumericVector y = clone(yin);
-	NumericVector c = clone(cin);
-	NumericVector u = clone(uin);
-	int n = y.size();
+	int n = yin.size();
 	int p = x.ncol();
-	
+
+	double left = cin(0);
+	double right = uin(0);
+	bool has_right = R_finite(right);
+	double right_internal = has_right ? right - left : 0.0;  // only used for right-censored observations
+
+	// Status vector and response shifted so that the left bound is 0
 	IntegerVector status(n);
-	LogicalVector d_uncens(n);  // uncensored indicator for gamma update
-	NumericVector r(n);
-	LogicalVector active_set_bool = rep(true, p);
-	LogicalVector current_active_set_bool = rep(true, p);
-	
+	NumericVector y(n);
+	std::vector<int> idx_unc, idx_left, idx_right;
+	for(int i = 0; i < n; i++){
+		if(yin[i] <= left){
+			status[i] = 1;
+			y[i] = 0.0;
+			idx_left.push_back(i);
+		}else if(has_right && yin[i] >= right){
+			status[i] = 2;
+			y[i] = right_internal;
+			idx_right.push_back(i);
+		}else{
+			status[i] = 0;
+			y[i] = yin[i] - left;
+			idx_unc.push_back(i);
+		}
+	}
+	double n_unc = idx_unc.size();
+
 	NumericVector colmeans(p);
 	NumericVector colsds(p);
-	
+	if(p != 0 && standardize){
+		List xL = standardizeC(x);
+		colmeans = xL["colmeans"];
+		colsds = xL["colsds"];
+	}
+	if(p == 0) standardize = false;
+
+	// delta_0, delta and gamma are passed in so that the outer loop can use warm starts
 	double delta_0_current = delta_0_init;
-	NumericVector delta_current(p);
-    NumericVector delta_step(p);
-    NumericVector delta_new(p);
-	
-	double left = c(0);
-	double right = u(0);
-	double right_internal = right - left;
-	
-	// Build status vector and shift y so left bound is 0
-	if(is_finite(c)[0] && is_finite(u)[0]){
-		for(int i = 0; i < n; i++){
-			if(yin[i] <= left){
-				status[i] = 1;  // left censored
-				d_uncens[i] = false;
-				y(i) = 0.0;  // value doesn't matter for censored
-			}else if(yin[i] >= right){
-				status[i] = 2;  // right censored
-				d_uncens[i] = false;
-				y(i) = right_internal;
-			}else{
-				status[i] = 0;  // uncensored
-				d_uncens[i] = true;
-				y(i) = yin[i] - left;
-			}
+	NumericVector delta_current = clone(delta_init);
+	double gamma_current = gamma_init;
+	if(!(gamma_current > 0) || !R_finite(gamma_current)) gamma_current = 1.0;
+
+	// Linear index, kept up to date throughout
+	std::vector<double> r(n, delta_0_current);
+	for(int j = 0; j < p; j++){
+		if(delta_current(j) != 0){
+			for(int i = 0; i < n; i++) r[i] += delta_current(j)*x(i,j);
 		}
-    } else {
-		// Fallback to original behavior if bounds not finite
-		if(is_finite(c)[0]){
-			for(int i = 0; i < n; i++){
-				y(i) = y(i) - c(0);
-				d_uncens[i] = (y(i) > 0);
-				status[i] = d_uncens[i] ? 0 : 1;
-			}
-		} else {
-			d_uncens = rep(true, n);
-			status = rep(0, n);
+	}
+
+	// Majorization constants: the second derivative of the loss in r is at most 1
+	std::vector<double> M(p, 1.0);
+	if(!standardize){
+		for(int j = 0; j < p; j++){
+			double s = 0.0;
+			for(int i = 0; i < n; i++) s += x(i,j)*x(i,j);
+			M[j] = s/n;
 		}
-		right_internal = 1e10;  // large value for backward compatibility
-    }
-	
-	if(p != 0){
-        if(standardize){
-			List xL = standardizeC(x);
-			
-			colmeans = xL["colmeans"];
-			colsds = xL["colsds"];
-        }
-		
-        //Initialized delta_0, delta, gamma (pass these in for the outer loop to implement warms starts)
-        delta_current = delta_init;
-        delta_step = rep(0.0, p);
-        delta_new = rep(0.0, p);
-        
-		//updated often throughout loop
-        r = matProd(x, delta_current) + rep(delta_0_current, n); 
-		
-    } else {
-		standardize = false;
-        r = rep(delta_0_current, n);
-    }
-	
-	double ga = sum( pow(y, 2) );
-	double ga2inv = 1/(2*ga);
-	double gc = - sum(d_uncens);
-    
-    double gamma_current = gamma_init;
-    double delta_0_step = 0.0;
-    
+	}
+	std::vector<double> updateDenom(p), updatet(p);
+	for(int j = 0; j < p; j++){
+		updateDenom[j] = 1/( M[j] + lambda2*pf2(j) );
+		updatet[j] = lambda1*pf1(j);
+	}
+
+	// Sum of squares of the uncensored responses (constant)
+	double Syy = 0.0;
+	for(size_t k = 0; k < idx_unc.size(); k++){ int i = idx_unc[k]; Syy += y[i]*y[i]; }
+
+	std::vector<bool> active(p, true), active_saved(p, true);
 	bool full_loop_check = false;
-	
-	NumericVector M(p);
-	if(standardize){
-		M = rep(1.0, p);
-	}else{
+	bool converged = false;
+	double iter = 0;
+
+	for(double k_outer = 0 ; k_outer < maxit ; k_outer++){
+		iter = k_outer + 1;
+		double max_change2 = 0.0;
+
+		// Update delta_0
+		double s0 = 0.0;
+		for(int i = 0; i < n; i++) s0 += dloss(status[i], y[i], r[i], gamma_current, right_internal);
+		double delta_0_step = -s0/n;
+		delta_0_current += delta_0_step;
+		for(int i = 0; i < n; i++) r[i] += delta_0_step;
+		max_change2 = std::max(max_change2, delta_0_step*delta_0_step);
+
+		// Update delta, one coordinate at a time
 		for(int j = 0; j < p; j++){
-			M[j] = mean( pow(x(_,j), 2) );
-		}
-	}
-	
-	NumericVector updateDenom = 1/( M + lambda2*pf2 );
-	NumericVector updatet = lambda1*pf1;
-	
-	for(int k_outer = 0 ; k_outer < maxit ; k_outer++){
-        //Update delta_0
-        delta_0_step = - mean( LprimeC2(rep(1.0, n), y, status, r, gamma_current, right_internal) );
-        delta_0_current += delta_0_step;
-        
-        //Update r with new delta_0
-        r = r + rep(delta_0_step, n);
-        
-        //Update delta
-        for(int j = 0; j < p; j++){
-			
-			if(active_set_bool(j)){
-				double z = M(j)*delta_current(j) - mean( LprimeC2(x(_,j), y, status, r, gamma_current, right_internal) );
-				delta_new(j) = soft(z, updatet(j))*updateDenom(j); 
-				
-				delta_step(j) = delta_new(j) - delta_current(j);
-				delta_current(j) = delta_new(j);
-				
-				//Update r with new delta_j
-				r = r + delta_step(j)*x(_,j);	
-				
-				if( delta_current(j) == 0 && delta_step(j) == 0 ){				
-					active_set_bool(j) = false;
-				}
-				
+			if(!active[j]) continue;
+
+			double sj = 0.0;
+			for(int i = 0; i < n; i++) sj += dloss(status[i], y[i], r[i], gamma_current, right_internal)*x(i,j);
+
+			double z = M[j]*delta_current(j) - sj/n;
+			double delta_new = soft(z, updatet[j])*updateDenom[j];
+			double step = delta_new - delta_current(j);
+
+			if(step != 0){
+				delta_current(j) = delta_new;
+				for(int i = 0; i < n; i++) r[i] += step*x(i,j);
+				max_change2 = std::max(max_change2, step*step);
+			}else if(delta_new == 0){
+				active[j] = false;
 			}
-			
-        }
-        
-        //Update gamma
-        double gb = - sum(y*r);
-        gamma_current = (-gb + std::sqrt( pow(gb, 2) - 4*ga*gc))*ga2inv; 
-		// Update gamma (two-sided): Newton step on full two-sided loglik in gamma
-		gamma_current = newton_gamma_two_sided(
-			gamma_current, y, status, r, right_internal,
-			/*max_newton=*/30,
-			/*tol=*/1e-10
-		);
-        
-        double max_delta2 = max( pow(delta_step, 2) );
-        if( std::max(max_delta2, pow(delta_0_step, 2) ) < eps || full_loop_check ) {
-			if( !full_loop_check ){
-                current_active_set_bool = clone(active_set_bool);
-				active_set_bool = rep(true, p); 
-                full_loop_check = true;
-            } else {
-                if( is_true( all( active_set_bool == current_active_set_bool ) ) ){
-					break;
-                } else {
-					full_loop_check = false;
+		}
+
+		// Update gamma: exact maximization of the log likelihood in gamma given delta
+		double gamma_old = gamma_current;
+		{
+			double Syr = 0.0;
+			for(size_t k = 0; k < idx_unc.size(); k++){ int i = idx_unc[k]; Syr += y[i]*r[i]; }
+			auto gh = [&](double gam, double &grad, double &hess){
+				grad = n_unc/gam - gam*Syy + Syr;
+				hess = -n_unc/(gam*gam) - Syy;
+				for(size_t k = 0; k < idx_right.size(); k++){
+					double zi = r[idx_right[k]] - gam*right_internal;
+					grad += -right_internal*g(zi);
+					hess += right_internal*right_internal*gprime(zi);
 				}
-          
-            }
-        
+			};
+			gamma_current = newton_max_pos(gamma_current, gh);
 		}
-		
+
+		// Rescale (delta_0, delta, gamma) by a common factor t: this is the update of sigma
+		// holding beta fixed. Without it, coordinate descent zigzags between gamma and delta
+		// whenever the response is far from the left bound relative to sigma.
+		{
+			double A = 0.0;
+			for(size_t k = 0; k < idx_unc.size(); k++){ int i = idx_unc[k]; double u = gamma_current*y[i] - r[i]; A += u*u; }
+			double P1 = 0.0, P2 = 0.0, delta_max = std::abs(delta_0_current);
+			for(int j = 0; j < p; j++){
+				double dj = delta_current(j);
+				P1 += updatet[j]*std::abs(dj);
+				P2 += lambda2*pf2(j)*dj*dj;
+				delta_max = std::max(delta_max, std::abs(dj));
+			}
+			auto gh = [&](double t, double &grad, double &hess){
+				grad = n_unc/t - A*t - n*(P1 + t*P2);
+				hess = -n_unc/(t*t) - A - n*P2;
+				for(size_t k = 0; k < idx_left.size(); k++){
+					double ri = r[idx_left[k]];
+					grad += -ri*g(-t*ri);
+					hess += ri*ri*gprime(-t*ri);
+				}
+				for(size_t k = 0; k < idx_right.size(); k++){
+					double zi = r[idx_right[k]] - gamma_current*right_internal;
+					grad += zi*g(t*zi);
+					hess += zi*zi*gprime(t*zi);
+				}
+			};
+			double t = newton_max_pos(1.0, gh);
+			if(t != 1.0 && t > 0 && R_finite(t)){
+				delta_0_current *= t;
+				for(int j = 0; j < p; j++) delta_current(j) *= t;
+				gamma_current *= t;
+				for(int i = 0; i < n; i++) r[i] *= t;
+				double ch = (t - 1.0)*std::max(1.0, delta_max);
+				max_change2 = std::max(max_change2, ch*ch);
+			}
+		}
+		double gamma_change = gamma_current/gamma_old - 1.0;
+		max_change2 = std::max(max_change2, gamma_change*gamma_change);
+
+		// Convergence: once the active-set updates are small, run through all coefficients
+		// again and stop if the active set is unchanged
+		if( max_change2 < eps || full_loop_check ){
+			if( !full_loop_check ){
+				active_saved = active;
+				std::fill(active.begin(), active.end(), true);
+				full_loop_check = true;
+			} else {
+				if( active == active_saved && max_change2 < eps ){
+					converged = true;
+					break;
+				}
+				full_loop_check = false;
+			}
+		}
 	}
-	
+
+	// KKT conditions at the solution
+	double kkt_tol = 1e-3;
 	bool KKT = true;
-	if(! KKT_check2(delta_0_current, rep(1.0,n), y, status, r, gamma_current, right_internal, 0, 0) ){
-		KKT = false;
-	}
-	if(KKT){
-		for(int j = 0; j < p; j++){
-			if( ! KKT_check2(delta_current(j), x(_,j), y, status, r, gamma_current, right_internal, pf1(j)*lambda1, pf2(j)*lambda2) ){
-				KKT = false;
-				break;
-			}	
+	{
+		std::vector<double> d(n);
+		double s0 = 0.0;
+		for(int i = 0; i < n; i++){
+			d[i] = dloss(status[i], y[i], r[i], gamma_current, right_internal);
+			s0 += d[i];
+		}
+		if(!(std::abs(s0/n) < kkt_tol)) KKT = false;
+
+		// Score in gamma, scaled by gamma
+		double sg = 0.0;
+		for(size_t k = 0; k < idx_unc.size(); k++){ int i = idx_unc[k]; sg += 1.0 - gamma_current*y[i]*(gamma_current*y[i] - r[i]); }
+		for(size_t k = 0; k < idx_right.size(); k++){ int i = idx_right[k]; sg += -gamma_current*right_internal*g(r[i] - gamma_current*right_internal); }
+		if(!(std::abs(sg/n) < kkt_tol)) KKT = false;
+
+		for(int j = 0; j < p && KKT; j++){
+			double sj = 0.0;
+			for(int i = 0; i < n; i++) sj += d[i]*x(i,j);
+			sj /= n;
+			double dj = delta_current(j);
+			double l1 = pf1(j)*lambda1, l2 = pf2(j)*lambda2;
+			if(dj > 0){
+				if(!(std::abs(sj + l2*dj + l1) < kkt_tol)) KKT = false;
+			}else if(dj < 0){
+				if(!(std::abs(sj + l2*dj - l1) < kkt_tol)) KKT = false;
+			}else{
+				if(!(std::abs(sj) < l1 + kkt_tol)) KKT = false;
+			}
 		}
 	}
-	
-	//Create beta and sigma, with proper rescaling if standardize == T (note that we do not rescale d0 and delta since we only use them for warm starts)
+
+	// beta and sigma on the original scale of the predictors (d0 and delta are returned on the
+	// standardized scale because they are only used for warm starts)
 	NumericVector beta(p);
-	
 	double beta0 = delta_0_current/gamma_current;
 	for(int j = 0; j < p; j++){
-		beta(j) = delta_current(j)/gamma_current; 
+		beta(j) = delta_current(j)/gamma_current;
 	}
-	
 	if(standardize){
 		for(int j = 0; j < p; j++){
-				beta(j) = beta(j)/colsds(j);
-			}
+			beta(j) = beta(j)/colsds(j);
+		}
 		beta0 -= sum(beta*colmeans);
 	}
-	
-	if(is_finite(c)[0]){ beta0 += c(0); }
-	
-	double sigma = 1/gamma_current;
-	
+	beta0 += left;
+
 	return List::create(
 	Named("d0") = delta_0_current,
 	Named("delta") = delta_current,
 	Named("gamma") = gamma_current,
 	Named("b0") = beta0,
 	Named("beta") = beta,
-	Named("sigma") = sigma,
-	Named("KKT") = KKT
+	Named("sigma") = 1/gamma_current,
+	Named("KKT") = KKT,
+	Named("converged") = converged,
+	Named("iter") = iter
 	);
 }

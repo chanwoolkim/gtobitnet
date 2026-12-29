@@ -1,137 +1,57 @@
-#Tests for gtobitscad
+#Tests for the gtobitscad function
 library(gtobitnet)
 
+clamp = function(x, lo, hi) pmin(pmax(x, lo), hi)
+has_error = function(expr) inherits(tryCatch(expr, error = function(e) e), "error")
+
 set.seed(2022)
-n = 100
-p = 10
-x = vapply(1:p, function(i) rnorm(n, mean = 1, sd = 1.5), FUN.VALUE = numeric(n) )
-y = 3 + x%*%c(5, 1, 2, 0.5, 0.1, rep(0, p - 5)) + rnorm(n,0,1)
-y = pmax(y, 0)
+n = 1000
+p = 8
+x = matrix(rnorm(n*p), n, p)
+colnames(x) = paste0("x", 1:p)
+ystar = as.vector(0.5 + x%*%c(0.6, -0.5, 0.4, rep(0, p - 3)) + rnorm(n, 0, 0.4))
+y1 = pmax(ystar, 0)
+y2 = clamp(ystar, 0, 1)
 
-#Works with user-provided lambda1
-tsout1 <- gtobitscad(x = x, y = y, lambda = 0.1)
-class(tsout1) == "gtobitscad"
-length(tsout1) == 8
+#---- Structure of the fitted object, with one-sided and two-sided censoring ----
+ts1 = gtobitscad(x = x, y = y1)
+ts2 = gtobitscad(x = x, y = y2, left = 0, right = 1, early.stop = FALSE)
+for(ts in list(ts1, ts2)){
+    nl = length(ts$lambda)
+    stopifnot(class(ts) == "gtobitscad", dim(ts$beta) == c(p, nl), rownames(ts$beta) == colnames(x))
+    stopifnot(length(ts$sigma) == nl, all(ts$sigma > 0), all(is.finite(ts$b0)), all(is.finite(ts$dev)))
+}
+stopifnot(ts1$left == 0, ts1$right == Inf, ts2$left == 0, ts2$right == 1, length(ts2$lambda) == 100)
 
-is.numeric(tsout1$sigma)
-is.finite(tsout1$sigma)
-all(tsout1$sigma > 0)
-length(tsout1$sigma) == 1
+#User-provided lambda, other tuning parameters, data frame, constant column
+ts = gtobitscad(x = x, y = y2, left = 0, right = 1, a = 3.7, iter = 4, lambda = c(0.2, 0.1))
+stopifnot(ts$lambda == c(0.2, 0.1), ncol(ts$beta) == 2)
+ts_df = gtobitscad(x = data.frame(x), y = y2, left = 0, right = 1, lambda = c(0.2, 0.1))
+ts_m = gtobitscad(x = x, y = y2, left = 0, right = 1, lambda = c(0.2, 0.1))
+stopifnot(all.equal(unname(ts_df$beta), unname(ts_m$beta)))
+ts_const = gtobitscad(x = cbind(1, x), y = y2, left = 0, right = 1, lambda = c(0.2, 0.1))
+stopifnot(all(ts_const$beta[1, ] == 0), all.equal(unname(ts_const$beta[-1, ]), unname(ts_m$beta)))
 
-is.numeric(tsout1$b0)
-is.finite(tsout1$b0)
-length(tsout1$b0) == 1
+#---- Oracle property: with strong signals and a moderate lambda, the SCAD fit is the
+#unpenalized Tobit fit on the true support ----
+for(bounds in list(c(0, Inf), c(0, 1))){
+    y = if(is.finite(bounds[2])) y2 else y1
+    ts = gtobitscad(x = x, y = y, left = bounds[1], right = bounds[2], lambda = 0.1, eps = 1e-12)
+    oracle = gtobitnet(x = x[, 1:3], y = y, left = bounds[1], right = bounds[2], lambda1 = 0, eps = 1e-12)
+    stopifnot(all(ts$beta[4:p, 1] == 0))
+    stopifnot(max(abs(ts$beta[1:3, 1] - oracle$beta[, 1])) < 1e-4, abs(ts$sigma - oracle$sigma) < 1e-4, abs(ts$b0 - oracle$b0) < 1e-4)
+}
 
-is.numeric(tsout1$beta)
-all(is.finite(tsout1$beta))
-ncol(tsout1$beta) == 1
-nrow(tsout1$beta) == p
+#At a lambda large enough that the lasso sets every coefficient to zero, so does SCAD
+lmax = gtobitnet(x = x, y = y2, left = 0, right = 1)$lambda1[1]
+stopifnot(all(abs(gtobitscad(x = x, y = y2, left = 0, right = 1, lambda = 1.01*lmax)$beta) < 1e-8))
 
-tsout1$lambda == 0.1
+#---- Argument checks ----
+stopifnot(has_error(gtobitscad(x = x, y = y2, left = 1, right = 0)))
+stopifnot(has_error(gtobitscad(x = x, y = y2, left = 0, right = 1, a = 2)))
+stopifnot(has_error(gtobitscad(x = x, y = y2, left = 0, right = 1, iter = 1)))
 
-tsout1$c == 0
-
-#Works when x is a data frame
-x.df = data.frame(x)
-tsout1 <- gtobitscad(x = x.df, y = y, lambda = 0.1)
-class(tsout1) == "gtobitscad"
-length(tsout1) == 8
-
-is.numeric(tsout1$sigma)
-is.finite(tsout1$sigma)
-all(tsout1$sigma > 0)
-length(tsout1$sigma) == 1
-
-is.numeric(tsout1$b0)
-is.finite(tsout1$b0)
-length(tsout1$b0) == 1
-
-is.numeric(tsout1$beta)
-all(is.finite(tsout1$beta))
-ncol(tsout1$beta) == 1
-nrow(tsout1$beta) == p
-
-tsout1$lambda == 0.1
-
-tsout1$c == 0
-
-#Works with different c, lambda, a, iter
-tsout1 <- gtobitscad(x = x, y = pmax(y,5), c = 5, a = 3.7, iter = 4, lambda = c(0.2, 0.3) )
-class(tsout1) == "gtobitscad"
-length(tsout1) == 8
-
-is.numeric(tsout1$sigma)
-all(is.finite(tsout1$sigma))
-all(tsout1$sigma > 0)
-length(tsout1$sigma) == 2
-
-is.numeric(tsout1$b0)
-all(is.finite(tsout1$b0))
-length(tsout1$b0) == 2
-
-is.numeric(tsout1$beta)
-all(is.finite(tsout1$beta))
-ncol(tsout1$beta) == 2
-nrow(tsout1$beta) == p
-
-all.equal(tsout1$lambda, c(0.2, 0.3))
-
-tsout1$c == 5
-
-#Default arguments work
-tsout1 <- gtobitscad(x = x, y = y)
-is.numeric(tsout1$sigma)
-all(is.finite(tsout1$sigma))
-all(tsout1$sigma > 0)
-length(tsout1$sigma) == 100
-
-is.numeric(tsout1$b0)
-all(is.finite(tsout1$b0))
-length(tsout1$b0) == 100
-
-is.numeric(tsout1$beta)
-all(is.finite(tsout1$beta))
-ncol(tsout1$beta) == 100
-nrow(tsout1$beta) == p
-
-length(tsout1$lambda) == 100
-is.numeric(tsout1$lambda)
-all(is.finite(tsout1$lambda))
-
-tsout1$c == 0
-
-#Works with standardize
-tsout1sF <- gtobitscad(x = x, y = y, lambda = 0.2, standardize = F)
-
-#Intercept column does not impact model fitting
-tsout1b <- gtobitscad(x = cbind(rep(1,n) ,x), y = y)
-all.equal(tsout1$sigma, tsout1b$sigma)
-all.equal(tsout1$b0, tsout1b$b0)
-all.equal(tsout1$beta, tsout1b$beta[-1,])
-all.equal( nrow(tsout1$beta) +1, nrow(tsout1b$beta))
-all.equal( ncol(tsout1$beta), ncol(tsout1b$beta))
-
-#Works with a different beta/sigma combination
-y = x%*%c(3, rep(0,4), 3, rep(0,4)) + rnorm(n,0,10)
-
-y = pmax(y, 0)
-tsout1 <- gtobitscad(x = x, y = y)
-is.numeric(tsout1$sigma)
-all(is.finite(tsout1$sigma))
-all(tsout1$sigma > 0)
-length(tsout1$sigma) == 100
-
-is.numeric(tsout1$b0)
-all(is.finite(tsout1$b0))
-length(tsout1$b0) == 100
-
-is.numeric(tsout1$beta)
-all(is.finite(tsout1$beta))
-ncol(tsout1$beta) == 100
-nrow(tsout1$beta) == p
-
-length(tsout1$lambda) == 100
-is.numeric(tsout1$lambda)
-all(is.finite(tsout1$lambda))
-
-tsout1$c == 0
+#---- Plot method ----
+pdf(NULL)
+plot(ts2, label = TRUE)
+invisible(dev.off())

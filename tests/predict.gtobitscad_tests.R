@@ -1,54 +1,44 @@
-#Tests for predict.gtobitscad
+#Tests for the predict.gtobitscad function
 library(gtobitnet)
 
+clamp = function(x, lo, hi) pmin(pmax(x, lo), hi)
+has_error = function(expr) inherits(tryCatch(expr, error = function(e) e), "error")
+
 set.seed(2022)
-n = 100
-p = 10
-x = vapply(1:p, function(i) rnorm(n, mean = 1, sd = 1.5), FUN.VALUE = numeric(n) )
-x.test = vapply(1:p, function(i) rnorm(n, mean = 1, sd = 1.5), FUN.VALUE = numeric(n) )
+n = 300
+p = 6
+x = matrix(rnorm(n*p), n, p)
+ystar = as.vector(0.5 + x%*%c(0.6, -0.5, 0.4, rep(0, p - 3)) + rnorm(n, 0, 0.4))
+y1 = pmax(ystar, 0)
+y2 = clamp(ystar, 0, 1)
+newx = matrix(rnorm(50*p), 50, p)
 
-y = -5 + x%*%c(5, 1, 2, 0.5, 0.1, rep(0, p - 5)) + rnorm(n,0,1)
-y = pmax(y, 1)
+#---- Two-sided censoring ----
+ts = gtobitscad(x = x, y = y2, left = 0, right = 1)
+nl = length(ts$lambda)
+index = newx%*%ts$beta + matrix(ts$b0, nrow = 50, ncol = nl, byrow = TRUE)
+stopifnot(all.equal(predict(ts, newx = newx, type = "uncensored"), index))
+stopifnot(all.equal(predict(ts, newx = newx), pmin(pmax(index, 0), 1)))
+res = predict(ts, newx = newx, type = "response")
+s = ts$sigma[nl]
+a = (0 - index[, nl])/s
+b = (1 - index[, nl])/s
+stopifnot(all.equal(res[, nl], (1 - pnorm(b)) + index[, nl]*(pnorm(b) - pnorm(a)) + s*(dnorm(a) - dnorm(b))))
+stopifnot(dim(predict(ts, newx = newx[1, ])) == c(1, nl))
 
-tsout1 = gtobitscad(x = x, y = y, c = 1)
+#Refitting at new lambda values
+pr = predict(ts, newx = newx, lambda = c(0.2, 0.1))
+direct = predict(gtobitscad(x = x, y = y2, left = 0, right = 1, lambda = c(0.2, 0.1)), newx = newx)
+stopifnot(dim(pr) == c(50, 2), all.equal(pr, direct))
 
-#Default arguments work
-tsout_pred1 = predict(tsout1, newx = x.test)
+#---- One-sided censoring ----
+ts = gtobitscad(x = x, y = y1)
+nl = length(ts$lambda)
+index = newx%*%ts$beta + matrix(ts$b0, nrow = 50, ncol = nl, byrow = TRUE)
+stopifnot(all.equal(predict(ts, newx = newx), pmax(index, 0)))
+z = index[, nl]/ts$sigma[nl]
+stopifnot(all.equal(predict(ts, newx = newx, type = "response")[, nl], index[, nl]*pnorm(z) + ts$sigma[nl]*dnorm(z)))
 
-#Output is as expected
-is.numeric(tsout_pred1)
-all( is.finite(tsout_pred1) )
-nrow(tsout_pred1) == nrow(x.test)
-ncol(tsout_pred1) == length(tsout1$lambda)
-#c from gtobitnet passes to predict.gtobitnet
-min(tsout_pred1) == 1
-
-#Accepts a new lambda1
-tsout_pred2 = predict(tsout1, newx = x.test, lambda = c(0.1,0.5))
-is.numeric(tsout_pred2)
-nrow(tsout_pred2) == nrow(x.test)
-ncol(tsout_pred2) == 2
-
-#type = "uncensored" works
-tsout_pred2 = predict(tsout1, newx = x.test, lambda = c(0.1,0.5), type = "uncensored")
-is.numeric(tsout_pred2)
-nrow(tsout_pred2) == nrow(x.test)
-ncol(tsout_pred2) == 2
-#Predicted values can fall below c = 1
-min(tsout_pred2) < 1
-
-#Including an intercept column does not impact results
-tsout1b = gtobitscad(x = cbind(rep(1,n) ,x), y = y, c = 1)
-
-tsout_pred1 = predict(tsout1, newx = x)
-tsout_pred1b = predict(tsout1b, newx = cbind(rep(1,n) ,x))
-all.equal(tsout_pred1, tsout_pred1b)
-all.equal(dim(tsout_pred1), c(n, 100))
-all.equal(dim(tsout_pred1), dim(tsout_pred1b))
-
-#Accepts a vector for newx
-x.vec = rnorm(10, 1, 1.5)
-tsout_pred2 = predict(tsout1, newx = x.vec)
-is.numeric(tsout_pred2)
-nrow(tsout_pred2) == 1
-ncol(tsout_pred2) == length(tsout1$lambda)
+#---- Argument checks ----
+stopifnot(has_error(predict(ts)))
+stopifnot(has_error(predict(ts, newx = newx[, -1])))

@@ -1,194 +1,53 @@
-#Tests for cv.gtobitscad
+#Tests for the cv.gtobitscad function
 library(gtobitnet)
 
+clamp = function(x, lo, hi) pmin(pmax(x, lo), hi)
+has_error = function(expr) inherits(tryCatch(expr, error = function(e) e), "error")
+
 set.seed(2022)
-n = 100
-p = 10
-x = vapply(1:p, function(i) rnorm(n, mean = 1, sd = 1.5), FUN.VALUE = numeric(n) )
+n = 300
+p = 6
+x = matrix(rnorm(n*p), n, p)
+ystar = as.vector(0.5 + x%*%c(0.6, -0.5, 0.4, rep(0, p - 3)) + rnorm(n, 0, 0.4))
+y1 = pmax(ystar, 0)
+y2 = clamp(ystar, 0, 1)
 
-y = 3 + x%*%c(5, 1, 2, 0.5, 0.1, rep(0, p - 5)) + rnorm(n,0,1)
-y = pmax(y, 0)
+check_cv = function(cv, measure){
+    stopifnot(class(cv) == "cv.gtobitscad", cv$type.measure == measure)
+    nl = length(cv$lambda)
+    stopifnot(length(cv$cvm) == nl, length(cv$cvsd) == nl, all(is.finite(cv$cvm)), all(cv$cvsd >= 0))
+    stopifnot(cv$lambda.min %in% cv$lambda, cv$lambda.1se %in% cv$lambda, cv$lambda.1se >= cv$lambda.min)
+    invisible(TRUE)
+}
 
-#Default arguments work
-tscv1 = cv.gtobitscad(x, y)
-class(tscv1) == "cv.gtobitscad"
-length(tscv1) == 7
+#Each loss, with two-sided and one-sided censoring
+for(measure in c("mse", "deviance", "mae")){
+    check_cv(cv.gtobitscad(x = x, y = y2, left = 0, right = 1, nfolds = 5, nlambda = 20, type.measure = measure), measure)
+    check_cv(cv.gtobitscad(x = x, y = y1, nfolds = 5, nlambda = 20, type.measure = measure), measure)
+}
 
-is.numeric(tscv1$cvm)
-all(is.finite(tscv1$cvm))
-length(tscv1$cvm) == 100
+#User-provided lambda and tuning parameters
+cv = cv.gtobitscad(x = x, y = y2, left = 0, right = 1, a = 3.7, iter = 4, lambda = c(0.2, 0.1, 0.05), nfolds = 5)
+check_cv(cv, "mse")
+stopifnot(cv$lambda == c(0.2, 0.1, 0.05))
 
-is.numeric(tscv1$cvsd)
-all(is.finite(tscv1$cvsd))
-length(tscv1$cvsd) == 100
+#Data frame and constant column
+check_cv(cv.gtobitscad(x = data.frame(x), y = y2, left = 0, right = 1, lambda = c(0.2, 0.1), nfolds = 5), "mse")
+check_cv(cv.gtobitscad(x = cbind(1, x), y = y2, left = 0, right = 1, lambda = c(0.2, 0.1), nfolds = 5), "mse")
 
-is.numeric(tscv1$lambda)
-all(is.finite(tscv1$lambda))
-all(tscv1$lambda > 0)
-length(tscv1$lambda) == 100
+#Same seed, same result; the selected model beats the null model
+set.seed(1); cv_a = cv.gtobitscad(x = x, y = y2, left = 0, right = 1, nfolds = 5, nlambda = 20)
+set.seed(1); cv_b = cv.gtobitscad(x = x, y = y2, left = 0, right = 1, nfolds = 5, nlambda = 20)
+stopifnot(identical(cv_a$cvm, cv_b$cvm), min(cv_a$cvm) < cv_a$cvm[1])
 
-is.numeric(tscv1$lambda.min)
-is.finite(tscv1$lambda.min)
-tscv1$lambda.min > 0
-length(tscv1$lambda.min) == 1
+#User-provided folds
+cv_f = cv.gtobitscad(x = x, y = y2, left = 0, right = 1, foldid = rep(1:4, length.out = n), nlambda = 20)
+check_cv(cv_f, "mse")
 
-is.numeric(tscv1$lambda.1se)
-is.finite(tscv1$lambda.1se)
-tscv1$lambda.1se > 0
-length(tscv1$lambda.1se) == 1
+#Argument checks
+stopifnot(has_error(cv.gtobitscad(x = x, y = y2, left = 0, right = 1, nfolds = 1)))
 
-#Works when x is a data frame
-x.df = data.frame(x)
-tscv1 = cv.gtobitscad(x.df, y)
-class(tscv1) == "cv.gtobitscad"
-length(tscv1) == 7
-
-is.numeric(tscv1$cvm)
-all(is.finite(tscv1$cvm))
-length(tscv1$cvm) == 100
-
-is.numeric(tscv1$cvsd)
-all(is.finite(tscv1$cvsd))
-length(tscv1$cvsd) == 100
-
-is.numeric(tscv1$lambda)
-all(is.finite(tscv1$lambda))
-all(tscv1$lambda > 0)
-length(tscv1$lambda) == 100
-
-is.numeric(tscv1$lambda.min)
-is.finite(tscv1$lambda.min)
-tscv1$lambda.min > 0
-length(tscv1$lambda.min) == 1
-
-is.numeric(tscv1$lambda.1se)
-is.finite(tscv1$lambda.1se)
-tscv1$lambda.1se > 0
-length(tscv1$lambda.1se) == 1
-
-#Works with user-provided lambda
-tscv1 = cv.gtobitscad(x,y, lambda = c(0.1, 0.2))
-class(tscv1) == "cv.gtobitscad"
-length(tscv1) == 7
-
-is.numeric(tscv1$cvm)
-all(is.finite(tscv1$cvm))
-length(tscv1$cvm) == 2
-
-is.numeric(tscv1$cvsd)
-all(is.finite(tscv1$cvsd))
-length(tscv1$cvsd) == 2
-
-all.equal(tscv1$lambda,c(0.1, 0.2))
-
-is.numeric(tscv1$lambda.min)
-is.finite(tscv1$lambda.min)
-tscv1$lambda.min > 0
-length(tscv1$lambda.min) == 1
-
-is.numeric(tscv1$lambda.1se)
-is.finite(tscv1$lambda.1se)
-tscv1$lambda.1se > 0
-length(tscv1$lambda.1se) == 1
-
-#Works with type.measure = "deviance"
-tscv1 = cv.gtobitscad(x,y, lambda = c(0.1, 0.2), type.measure = "deviance")
-class(tscv1) == "cv.gtobitscad"
-length(tscv1) == 7
-
-is.numeric(tscv1$cvm)
-all(is.finite(tscv1$cvm))
-length(tscv1$cvm) == 2
-
-is.numeric(tscv1$cvsd)
-all(is.finite(tscv1$cvsd))
-length(tscv1$cvsd) == 2
-
-all.equal(tscv1$lambda,c(0.1, 0.2))
-
-is.numeric(tscv1$lambda.min)
-is.finite(tscv1$lambda.min)
-tscv1$lambda.min > 0
-length(tscv1$lambda.min) == 1
-
-is.numeric(tscv1$lambda.1se)
-is.finite(tscv1$lambda.1se)
-tscv1$lambda.1se > 0
-length(tscv1$lambda.1se) == 1
-
-#Works with type.measure = "mae"
-tscv1 = cv.gtobitscad(x,y, lambda = c(0.1, 0.2), type.measure = "mae")
-class(tscv1) == "cv.gtobitscad"
-length(tscv1) == 7
-
-is.numeric(tscv1$cvm)
-all(is.finite(tscv1$cvm))
-length(tscv1$cvm) == 2
-
-is.numeric(tscv1$cvsd)
-all(is.finite(tscv1$cvsd))
-length(tscv1$cvsd) == 2
-
-all.equal(tscv1$lambda,c(0.1, 0.2))
-
-is.numeric(tscv1$lambda.min)
-is.finite(tscv1$lambda.min)
-tscv1$lambda.min > 0
-length(tscv1$lambda.min) == 1
-
-is.numeric(tscv1$lambda.1se)
-is.finite(tscv1$lambda.1se)
-tscv1$lambda.1se > 0
-length(tscv1$lambda.1se) == 1
-
-#Works with different c, nfolds
-y = pmax(y,3)
-
-tscv1 = cv.gtobitscad(x, y, c = 3, lambda = c(0.1, 0.2), nfolds = 5)
-class(tscv1) == "cv.gtobitscad"
-length(tscv1) == 7
-
-is.numeric(tscv1$cvm)
-all(is.finite(tscv1$cvm))
-length(tscv1$cvm) == 2
-
-is.numeric(tscv1$cvsd)
-all(is.finite(tscv1$cvsd))
-length(tscv1$cvsd) == 2
-
-all.equal(tscv1$lambda,c(0.1, 0.2))
-
-is.numeric(tscv1$lambda.min)
-is.finite(tscv1$lambda.min)
-tscv1$lambda.min > 0
-length(tscv1$lambda.min) == 1
-
-is.numeric(tscv1$lambda.1se)
-is.finite(tscv1$lambda.1se)
-tscv1$lambda.1se > 0
-length(tscv1$lambda.1se) == 1
-
-#Works with constant column in some folds
-tscv1 = cv.gtobitscad(cbind(c(rep(1, n-1) ,0), x), y, c = 3, lambda = c(0.1, 0.2), nfolds = 5)
-class(tscv1) == "cv.gtobitscad"
-length(tscv1) == 7
-
-is.numeric(tscv1$cvm)
-all(is.finite(tscv1$cvm))
-length(tscv1$cvm) == 2
-
-is.numeric(tscv1$cvsd)
-all(is.finite(tscv1$cvsd))
-length(tscv1$cvsd) == 2
-
-all.equal(tscv1$lambda,c(0.1, 0.2))
-
-is.numeric(tscv1$lambda.min)
-is.finite(tscv1$lambda.min)
-tscv1$lambda.min > 0
-length(tscv1$lambda.min) == 1
-
-is.numeric(tscv1$lambda.1se)
-is.finite(tscv1$lambda.1se)
-tscv1$lambda.1se > 0
-length(tscv1$lambda.1se) == 1
+#Plot method
+pdf(NULL)
+plot(cv_a)
+invisible(dev.off())

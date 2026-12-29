@@ -66,7 +66,7 @@ library(gtobitnet)
 # Two-sided censoring
 fit <- gtobitnet(x, y, left = 0, right = 1, ...)
 
-# One-sided (backward compatible)
-fit <- gtobitnet(x, y, left = 0, right = 1e10, ...)
+# One-sided (left-censored only; right = Inf is the default)
+fit <- gtobitnet(x, y, left = 0, ...)
 ```
 

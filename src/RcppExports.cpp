@@ -10,35 +10,6 @@ Rcpp::Rostream<true>&  Rcpp::Rcout = Rcpp::Rcpp_cout_get();
 Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
-// LprimeC
-NumericVector LprimeC(NumericVector xj, NumericVector y, LogicalVector d, NumericVector r, double gamma);
-RcppExport SEXP _gtobitnet_LprimeC(SEXP xjSEXP, SEXP ySEXP, SEXP dSEXP, SEXP rSEXP, SEXP gammaSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericVector >::type xj(xjSEXP);
-    Rcpp::traits::input_parameter< NumericVector >::type y(ySEXP);
-    Rcpp::traits::input_parameter< LogicalVector >::type d(dSEXP);
-    Rcpp::traits::input_parameter< NumericVector >::type r(rSEXP);
-    Rcpp::traits::input_parameter< double >::type gamma(gammaSEXP);
-    rcpp_result_gen = Rcpp::wrap(LprimeC(xj, y, d, r, gamma));
-    return rcpp_result_gen;
-END_RCPP
-}
-// logL1
-NumericVector logL1(NumericVector y, LogicalVector d, NumericVector r, double gamma);
-RcppExport SEXP _gtobitnet_logL1(SEXP ySEXP, SEXP dSEXP, SEXP rSEXP, SEXP gammaSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericVector >::type y(ySEXP);
-    Rcpp::traits::input_parameter< LogicalVector >::type d(dSEXP);
-    Rcpp::traits::input_parameter< NumericVector >::type r(rSEXP);
-    Rcpp::traits::input_parameter< double >::type gamma(gammaSEXP);
-    rcpp_result_gen = Rcpp::wrap(logL1(y, d, r, gamma));
-    return rcpp_result_gen;
-END_RCPP
-}
 // LprimeC2
 NumericVector LprimeC2(NumericVector xj, NumericVector y, IntegerVector status, NumericVector r, double gamma, double right);
 RcppExport SEXP _gtobitnet_LprimeC2(SEXP xjSEXP, SEXP ySEXP, SEXP statusSEXP, SEXP rSEXP, SEXP gammaSEXP, SEXP rightSEXP) {
@@ -96,8 +67,6 @@ END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
-    {"_gtobitnet_LprimeC", (DL_FUNC) &_gtobitnet_LprimeC, 5},
-    {"_gtobitnet_logL1", (DL_FUNC) &_gtobitnet_logL1, 4},
     {"_gtobitnet_LprimeC2", (DL_FUNC) &_gtobitnet_LprimeC2, 6},
     {"_gtobitnet_logL2", (DL_FUNC) &_gtobitnet_logL2, 5},
     {"_gtobitnet_gtobitnet_innerC", (DL_FUNC) &_gtobitnet_gtobitnet_innerC, 14},

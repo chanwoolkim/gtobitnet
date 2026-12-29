@@ -7,14 +7,14 @@
 }
 
 \usage{
-  \method{predict}{gtobitscad}(object, newx, lambda = NULL, type = c("censored", "uncensored"), ...)
+  \method{predict}{gtobitscad}(object, newx, lambda = NULL, type = c("censored", "uncensored", "response"), ...)
 }
 
 \arguments{
   \item{object}{fitted \code{gtobitscad} object}
   \item{newx}{matrix of new predictor values at which to make predictions}
   \item{lambda}{value(s) of the penalty parameter \code{lambda} at which to make predictions. Default is the sequence used to fit the \code{gtobitscad} object.}
-  \item{type}{the type of prediction to be returned. \code{"censored"} predictions are left-censored at the \code{c} value used to fit the \code{gtobitscad} object.}
+  \item{type}{the type of prediction to be returned. \code{"uncensored"} is the linear index \eqn{x'\beta}, the mean of the latent response. \code{"censored"} (the default) is the linear index clipped to \code{[left, right]}, which is the conditional median of the response. \code{"response"} is the conditional mean of the censored response, \eqn{E[y | x]}, which also depends on \eqn{\sigma}.}
   \item{...}{additional arguments to update the fitted \code{gtobitscad} object.}
 }
 

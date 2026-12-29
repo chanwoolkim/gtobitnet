@@ -1,13 +1,13 @@
 \name{gtobitscad}
 \alias{gtobitscad}
-\title{Fit the gTobit model with a SCAD penalty}
+\title{Fit the Tobit model with a SCAD penalty}
 
 \description{
-Fits the gTobit model with a SCAD penalty using a local linear approximation (LLA) algorithm.  The solution path is computed for a sequence of values for the penalty parameter \eqn{\lambda}.
+Fits the Tobit model with a SCAD penalty using a local linear approximation (LLA) algorithm.  The solution path is computed for a sequence of values for the penalty parameter \eqn{\lambda}.
 }
 
 \usage{
-gtobitscad(x, y, c = 0, a = 3 , iter = 3, nlambda = 100,
+gtobitscad(x, y, left = 0, right = Inf, a = 3, iter = 3, nlambda = 100,
             lambda.factor = ifelse(n/2 < nvars, 0.1, 0.05),
             lambda = NULL, eps = 1e-7, standardize = TRUE,
             maxit = 1e6, early.stop = TRUE)
@@ -17,7 +17,8 @@ gtobitscad(x, y, c = 0, a = 3 , iter = 3, nlambda = 100,
 \arguments{
   \item{x}{numeric predictor matrix with \code{n} rows and \code{nvars} columns, where each row corresponds to an observation and each column corresponds to a predictor}
   \item{y}{numeric response vector}
-  \item{c}{left-censoring value for the response. Default is 0.}
+  \item{left}{left-censoring value for the response: observations with \code{y <= left} are treated as left censored. Must be finite. Default is 0.}
+  \item{right}{right-censoring value for the response: observations with \code{y >= right} are treated as right censored. Default is \code{Inf}, for no right censoring (the standard Tobit model).}
   \item{a}{the tuning parameter for the SCAD penalty. Default is 3.}
   \item{iter}{the number of iterations for the LLA algorithm. Default is 3.}
   \item{nlambda}{if \code{lambda} is not provided, this is the number of \eqn{\lambda} values used for the solution path. Default is 100.}
@@ -35,26 +36,28 @@ An object with S3 class \dQuote{\code{gtobitscad}}.
  \item{sigma}{vector of estimated sigma values of length \code{length(lambda)}}
  \item{b0}{vector of estimated intercept values of length \code{length(lambda)}}
  \item{beta}{matrix of estimated coefficient values with \code{nvars} rows and \code{length(lambda)} columns}
- \item{c}{user-provided \code{c} argument}
+ \item{c}{the \code{left} argument (kept for compatibility with \code{tobitnet})}
+ \item{left}{user-provided \code{left} argument}
+ \item{right}{user-provided \code{right} argument}
  \item{lambda}{user-provided or automatically generated \code{lambda} path}
  \item{dev}{model deviance}
  \item{nulldev}{null deviance (from the intercept-only model)}
 }
 
 \details{
-  The \code{gtobitscad} function fits the gTobit model with a SCAD penalty using a local linear approximation (LLA) algorithm.
+  The \code{gtobitscad} function fits the Tobit model with a SCAD penalty using a local linear approximation (LLA) algorithm.
   
   \subsection{Handling the predictors}{
     By default, \code{gtobitscad} standardizes the predictors in \code{x} so that their coefficients are all equally penalized.  
     If a predictor has zero variance, we set its coefficient to zero and exclude it from the model fitting procedure.
   }
   
-  \subsection{The gTobit model with a SCAD penalty}{
-    To model the censored response \eqn{y}, we assume that there is a latent uncensored response  \eqn{y^*}{y*} and that it comes from a linear model.  That is, we assume \eqn{y = \max\{y^*,c\}}{y = max{y*,c}} where \eqn{y^* = x' \beta + \epsilon}{y* = x' \beta + \epsilon}, \eqn{\epsilon \sim N(0, \sigma^2)}{\epsilon ~ N(0, \sigma^2)}.  
-We use Olsen's (1978) reparameterization of the gTobit log likelihood, with \eqn{\delta_j = \beta_j/\sigma}{\deltaj = \betaj/\sigma} for \eqn{j = 0, 1, \ldots, p} and \eqn{\gamma = 1/\sigma}. We aim to minimize the following objective function:
+  \subsection{The Tobit model with a SCAD penalty}{
+    To model the censored response \eqn{y}, we assume that there is a latent uncensored response  \eqn{y^*}{y*} and that it comes from a linear model.  That is, we assume \eqn{y = \min\{\max\{y^*, l\}, u\}}{y = min{max{y*, l}, u}}, where \eqn{l} is \code{left} and \eqn{u} is \code{right}, and \eqn{y^* = x' \beta + \epsilon}{y* = x' \beta + \epsilon}, \eqn{\epsilon \sim N(0, \sigma^2)}{\epsilon ~ N(0, \sigma^2)}.  With \code{right = Inf} this is the standard Tobit model, \eqn{y = \max\{y^*, l\}}{y = max{y*, l}}.  The response must have at least one observation strictly between the bounds; values beyond the bounds are treated as censored, with a warning.
+We use Olsen's (1978) reparameterization of the Tobit log likelihood, with \eqn{\delta_j = \beta_j/\sigma}{\deltaj = \betaj/\sigma} for \eqn{j = 0, 1, \ldots, p} and \eqn{\gamma = 1/\sigma}. We aim to minimize the following objective function:
     \deqn{R_n(\delta, \gamma) = - \frac{1}{n} \log L_n(\delta, \gamma) + P_{\lambda}(\delta) }{
     Rn(\delta, \gamma) = - 1/n log Ln(\delta, \gamma) + P\lambda(\delta) } 
-    where \eqn{L_n(\delta, \gamma)}{Ln(\delta, \gamma)} denotes the reparameterized gTobit likelihood and \eqn{ P_{\lambda}(\delta) }{ P\lambda(\delta) } denotes the SCAD penalty. 
+    where \eqn{L_n(\delta, \gamma)}{Ln(\delta, \gamma)} denotes the reparameterized Tobit likelihood and \eqn{ P_{\lambda}(\delta) }{ P\lambda(\delta) } denotes the SCAD penalty. 
   }
   
   \subsection{LLA algorithm details}{
@@ -81,9 +84,9 @@ Maintainer: Tate Jacobson <jaco2583@umn.edu>
 
 \references{
 Olsen, R.J. (1978) Note on the Uniqueness of the Maximum Likelihood Estimator for the
-gTobit Model. \emph{Econometrica}, \bold{46(5)}, 1211--1215.
+Tobit Model. \emph{Econometrica}, \bold{46(5)}, 1211--1215.
 
-Jacobson, T. and Zou, H. (2022) \emph{High-dimensional Censored Regression via the Penalized gTobit Likelihood.} Manuscript submitted for publication.
+Jacobson, T. and Zou, H. (2023) High-Dimensional Censored Regression via the Penalized Tobit Likelihood. \emph{Journal of Business and Economic Statistics}. \doi{10.1080/07350015.2023.2182309}
 }
 
 \seealso{\code{\link{gtobitnet}}, \code{\link{predict.gtobitscad}}, \code{\link{plot.gtobitscad}}, and \code{\link{cv.gtobitscad}}}
@@ -98,6 +101,11 @@ y <- pmax(y, 0)
 #With a user-provided lambda
 tscad1 <- gtobitscad(x = x, y = y, lambda = 0.05)
 
-#With lambda1 automatically generated
+#With lambda automatically generated
 tscad2 <- gtobitscad(x = x, y = y)
+
+#Two-sided censoring: a response observed on [0, 1]
+y2 <- 0.4 + x\%*\%c(0.3, -0.2, 0.1, rep(0, p - 3)) + rnorm(n, 0, 0.5)
+y2 <- pmin(pmax(y2, 0), 1)
+tscad3 <- gtobitscad(x = x, y = y2, left = 0, right = 1)
 }
